@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/alexflint/go-arg v1.6.1
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 )
 
 require github.com/alexflint/go-scalar v1.2.0 // indirect
