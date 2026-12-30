@@ -40,10 +40,12 @@ func (contract CommandServer) AddOutboundMiddleware(middleware arctic.ContractMi
 	contract.peer.AddOutboundMiddleware(middleware)
 }
 
+// Heartbeat periodically confirms that the client can still reach the command server.
 func (contract CommandServer) Heartbeat(ctx context.Context, request HeartbeatRequest) (response HeartbeatResponse, err error) {
 	return arctic.ContractCallTypedScoped[HeartbeatRequest, HeartbeatResponse](ctx, contract.peer, contract.scopeID, ContractMessageCommandServerHeartbeat, "CommandServer.Heartbeat", request)
 }
 
+// Heartbeat periodically confirms that the client can still reach the command server.
 func (contract CommandServer) OnHeartbeat(handler func(*arctic.ContractContext, HeartbeatRequest) HeartbeatResponse) {
 	arctic.ContractHandleTypedScoped[HeartbeatRequest, HeartbeatResponse](contract.peer, contract.scopeID, ContractMessageCommandServerHeartbeat, "CommandServer.Heartbeat", handler)
 }

@@ -45,7 +45,7 @@ func main() {
 			continue
 		}
 
-		if file, err = parser.ParseFile(fileSet, path, nil, 0); err != nil {
+		if file, err = parser.ParseFile(fileSet, path, nil, parser.ParseComments); err != nil {
 			fail(err)
 		}
 
@@ -214,11 +214,11 @@ func (contract %s) New%sContext(parent context.Context) (streamContext *%s) {
 	return
 }
 
-func (contract %s) %s(ctx *%s, request %s) (response %s, err error) {
+%sfunc (contract %s) %s(ctx *%s, request %s) (response %s, err error) {
 	return arctic.ContractStreamingCallTyped[%s, %s](ctx.ContractContext, %s, %q, request)
 }
 
-func (contract %s) On%s(handler func(*%s, %s) %s) {
+%sfunc (contract %s) On%s(handler func(*%s, %s) %s) {
 	arctic.ContractStreamingHandleTypedScoped[%s, %s](contract.peer, contract.scopeID, %s, %q, func(ctx *arctic.ContractContext, request %s) %s {
 		var nestedContract %s = %s{peer: contract.peer, scopeID: ctx.ScopeID()}
 		var streamContext *%s = &%s{ContractContext: ctx, Stream: nestedContract}
@@ -230,7 +230,9 @@ func (contract %s) On%s(handler func(*%s, %s) %s) {
 						generatedName, method.name, contextName,
 						method.nestedContract, method.nestedContract,
 						contextName,
+						method.comment,
 						generatedName, method.name, contextName, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name,
+						method.comment,
 						generatedName, method.name, contextName, method.request, method.response,
 						method.request, method.response, method.messageType, generatedName+"."+method.name, method.request, method.response,
 						method.nestedContract, method.nestedContract, contextName, contextName)
@@ -274,31 +276,32 @@ func (stream %s) OnResponse(handler func(%s)) {
 `, streamName, method.requestBody, streamName, method.requestBody, streamName, method.responseBody, streamName, method.responseBody)
 
 				fmt.Fprintf(&source, `
-func (contract %s) %s(ctx *%s, request %s) (response %s, err error) {
+%sfunc (contract %s) %s(ctx *%s, request %s) (response %s, err error) {
 	return arctic.ContractStreamingCallTyped[%s, %s](ctx.ContractContext, %s, %q, request)
 }
 
-func (contract %s) On%s(handler func(*%s, %s) %s) {
+%sfunc (contract %s) On%s(handler func(*%s, %s) %s) {
 	arctic.ContractStreamingHandleTypedScoped[%s, %s](contract.peer, contract.scopeID, %s, %q, func(ctx *arctic.ContractContext, request %s) %s {
 		var streamContext *%s = &%s{ContractContext: ctx, Stream: %s{context: ctx}}
 		return handler(streamContext, request)
 	})
 }
-				`, generatedName, method.name, contextName, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name,
+				`, method.comment, generatedName, method.name, contextName, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name,
+					method.comment,
 					generatedName, method.name, contextName, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name,
 					method.request, method.response, contextName, contextName, streamName)
 				continue
 			}
 
 			fmt.Fprintf(&source, `
-func (contract %s) %s(ctx context.Context, request %s) (response %s, err error) {
+%sfunc (contract %s) %s(ctx context.Context, request %s) (response %s, err error) {
 	return arctic.ContractCallTypedScoped[%s, %s](ctx, contract.peer, contract.scopeID, %s, %q, request)
 }
 
-func (contract %s) On%s(handler func(*arctic.ContractContext, %s) %s) {
+%sfunc (contract %s) On%s(handler func(*arctic.ContractContext, %s) %s) {
 	arctic.ContractHandleTypedScoped[%s, %s](contract.peer, contract.scopeID, %s, %q, handler)
 }
-			`, generatedName, method.name, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name, generatedName, method.name, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name)
+			`, method.comment, generatedName, method.name, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name, method.comment, generatedName, method.name, method.request, method.response, method.request, method.response, method.messageType, generatedName+"."+method.name)
 		}
 	}
 
@@ -326,6 +329,7 @@ type (
 		messageType      string
 		request          string
 		response         string
+		comment          string
 		streaming        bool
 		requestBody      string
 		responseBody     string
@@ -413,13 +417,17 @@ func parseContract(name string, interfaceType *ast.InterfaceType, interfaces map
 		}
 
 		var method contractMethod = contractMethod{
-			name: field.Names[0].Name, request: request.String(), response: response.String(),
+			name: field.Names[0].Name, request: request.String(), response: response.String(), comment: methodComment(field),
 		}
 
 		if existingIndex, exists := methodIndexes[method.name]; exists {
 			var existing contractMethod = result.methods[existingIndex]
 			if existing.request != method.request || existing.response != method.response {
 				fail(fmt.Errorf("contract %s embeds conflicting method %s", name, method.name))
+			}
+
+			if existing.comment == "" {
+				result.methods[existingIndex].comment = method.comment
 			}
 
 			continue
@@ -457,6 +465,27 @@ func parseContract(name string, interfaceType *ast.InterfaceType, interfaces map
 		result.methods[methodIndex].nestedDefinition = streamInfo.nestedDefinition
 	}
 
+	return
+}
+
+// methodComment formats a source method comment for generated declarations.
+func methodComment(field *ast.Field) (comment string) {
+	var group *ast.CommentGroup = field.Doc
+	if group == nil {
+		return
+	}
+
+	var lines []string = strings.Split(strings.TrimSuffix(group.Text(), "\n"), "\n")
+	for index, line := range lines {
+		if line == "" {
+			lines[index] = "//"
+			continue
+		}
+
+		lines[index] = "// " + line
+	}
+
+	comment = strings.Join(lines, "\n") + "\n"
 	return
 }
 

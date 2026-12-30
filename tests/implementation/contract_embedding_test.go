@@ -2,6 +2,8 @@ package implementation
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,11 +14,23 @@ import (
 
 func TestEmbeddedContractMethods(t *testing.T) {
 	var (
+		generated []byte
+		err       error
+	)
+
+	if generated, err = os.ReadFile("embedded_contract/contract_gen.go"); err != nil {
+		t.Fatalf("read generated embedded contract: %v", err)
+	}
+
+	if strings.Count(string(generated), "// Heartbeat periodically confirms that the client can still reach the command server.") != 2 {
+		t.Fatal("expected Heartbeat documentation on both generated methods")
+	}
+
+	var (
 		server     *arctic.ContractServer[embedded_contract.CommandServer]
 		client     *arctic.ContractClient[embedded_contract.CommandServer]
 		listenDone chan error
 		address    string
-		err        error
 	)
 
 	if server, err = arctic.NewContractServer(arctic.ServerConfig{

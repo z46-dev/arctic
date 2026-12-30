@@ -14,6 +14,7 @@ type (
 	}
 
 	__CommonSet__ interface {
+		// Heartbeat periodically confirms that the client can still reach the command server.
 		Heartbeat(HeartbeatRequest) HeartbeatResponse
 	}
 
