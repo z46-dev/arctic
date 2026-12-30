@@ -203,7 +203,7 @@ type RootContract struct {
 }
 
 type RootContractOptions struct {
-	OpenRoot StreamingContractDefinition `arctic:"streaming"`
+	RootStream StreamingContractDefinition `arctic:"method=OpenRoot,streaming"`
 }
 
 func RootContractFor() (factory arctic.ContractFactory[RootContract]) {

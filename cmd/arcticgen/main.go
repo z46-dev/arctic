@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -32,9 +33,11 @@ func main() {
 	}
 
 	var (
-		contracts []contract
-		file      *ast.File
-		fileSet   *token.FileSet = token.NewFileSet()
+		contracts      []contract
+		interfaces     map[string]*ast.InterfaceType = map[string]*ast.InterfaceType{}
+		interfaceNames []string
+		file           *ast.File
+		fileSet        *token.FileSet = token.NewFileSet()
 	)
 
 	for _, path := range files {
@@ -67,17 +70,9 @@ func main() {
 				}
 
 				var interfaceType *ast.InterfaceType
-				if interfaceType, ok = typeSpec.Type.(*ast.InterfaceType); !ok {
-					continue
-				}
-
-				var (
-					found        bool
-					contractInfo contract
-				)
-
-				if contractInfo, found = parseContract(typeSpec.Name.Name, interfaceType); found {
-					contracts = append(contracts, contractInfo)
+				if interfaceType, ok = typeSpec.Type.(*ast.InterfaceType); ok {
+					interfaces[typeSpec.Name.Name] = interfaceType
+					interfaceNames = append(interfaceNames, typeSpec.Name.Name)
 				}
 			}
 		}
@@ -85,6 +80,17 @@ func main() {
 
 	if len(files) == 0 {
 		fail(fmt.Errorf("no Go files found in current directory"))
+	}
+
+	for _, name := range interfaceNames {
+		var (
+			found        bool
+			contractInfo contract
+		)
+
+		if contractInfo, found = parseContract(name, interfaces[name], interfaces); found {
+			contracts = append(contracts, contractInfo)
+		}
 	}
 
 	if len(contracts) == 0 {
@@ -342,8 +348,8 @@ type (
 	}
 )
 
-// parseContract extracts contract methods and options from a marked interface.
-func parseContract(name string, interfaceType *ast.InterfaceType) (result contract, found bool) {
+// parseContract extracts methods, including methods from recursively embedded interfaces.
+func parseContract(name string, interfaceType *ast.InterfaceType, interfaces map[string]*ast.InterfaceType) (result contract, found bool) {
 	result.name = name
 	result.generatedName = strings.TrimSuffix(name, "Definition")
 	if result.generatedName == name {
@@ -351,140 +357,271 @@ func parseContract(name string, interfaceType *ast.InterfaceType) (result contra
 	}
 
 	for _, field := range interfaceType.Methods.List {
-		if len(field.Names) == 0 {
+		if len(field.Names) == 0 || field.Names[0].Name != "__ArcticContract__" {
 			continue
 		}
 
 		var (
 			methodType *ast.FuncType
+			options    *ast.StructType
 			ok         bool
 		)
 
-		if methodType, ok = field.Type.(*ast.FuncType); !ok {
+		if methodType, ok = field.Type.(*ast.FuncType); !ok || methodType.Params == nil || len(methodType.Params.List) != 0 || methodType.Results == nil || len(methodType.Results.List) != 1 {
 			continue
 		}
 
-		if field.Names[0].Name == "__ArcticContract__" {
-			if methodType.Params == nil || len(methodType.Params.List) != 0 || methodType.Results == nil || len(methodType.Results.List) != 1 {
-				continue
-			}
-
-			var options *ast.StructType
-			if options, ok = methodType.Results.List[0].Type.(*ast.StructType); !ok {
-				continue
-			}
-
-			found = true
-			for _, optionField := range options.Fields.List {
-				var typeName strings.Builder
-				if err := format.Node(&typeName, token.NewFileSet(), optionField.Type); err != nil {
-					continue
-				}
-
-				var tag string
-				if optionField.Tag != nil {
-					tag = optionField.Tag.Value
-				}
-
-				for _, fieldName := range optionField.Names {
-					result.options = append(result.options, contractOption{
-						name:     fieldName.Name,
-						typeName: typeName.String(),
-						tag:      tag,
-					})
-
-					if optionField.Tag != nil {
-						var (
-							optionTag string
-							err       error
-						)
-
-						if optionTag, err = strconv.Unquote(optionField.Tag.Value); err != nil || !strings.Contains(optionTag, "streaming") {
-							continue
-						}
-
-						var streamInfo contractStream = contractStream{method: fieldName.Name}
-						switch streamOptions := optionField.Type.(type) {
-						case *ast.Ident:
-							streamInfo.nestedDefinition = streamOptions.Name
-						case *ast.StructType:
-							for _, streamField := range streamOptions.Fields.List {
-								if streamField.Tag == nil {
-									continue
-								}
-
-								var streamTag string
-								if streamTag, err = strconv.Unquote(streamField.Tag.Value); err != nil {
-									continue
-								}
-
-								var streamType strings.Builder
-								if err = format.Node(&streamType, token.NewFileSet(), streamField.Type); err != nil {
-									continue
-								}
-
-								if strings.Contains(streamTag, "streaming.request") {
-									streamInfo.requestBody = streamType.String()
-								} else if strings.Contains(streamTag, "streaming.response") {
-									streamInfo.responseBody = streamType.String()
-								}
-							}
-						}
-
-						result.streams = append(result.streams, streamInfo)
-					}
-				}
-			}
-
+		if options, ok = methodType.Results.List[0].Type.(*ast.StructType); !ok {
 			continue
 		}
 
-		if methodType.Params == nil || len(methodType.Params.List) != 1 || methodType.Results == nil || len(methodType.Results.List) != 1 {
+		found = true
+		parseContractOptions(&result, options)
+		break
+	}
+
+	if !found {
+		return
+	}
+
+	var fields []*ast.Field
+	collectEmbeddedMethods(name, interfaceType, interfaces, map[string]bool{}, map[string]bool{}, &fields)
+
+	var methodIndexes map[string]int = map[string]int{}
+	for _, field := range fields {
+		if len(field.Names) == 0 || field.Names[0].Name == "__ArcticContract__" {
+			continue
+		}
+
+		var methodType *ast.FuncType
+		if methodType, _ = field.Type.(*ast.FuncType); methodType == nil || methodType.Params == nil || len(methodType.Params.List) != 1 || methodType.Results == nil || len(methodType.Results.List) != 1 {
 			continue
 		}
 
 		var (
-			request strings.Builder
-			err     error
+			request  strings.Builder
+			response strings.Builder
+			err      error
 		)
 
 		if err = format.Node(&request, token.NewFileSet(), methodType.Params.List[0].Type); err != nil {
 			continue
 		}
 
-		var response strings.Builder
 		if err = format.Node(&response, token.NewFileSet(), methodType.Results.List[0].Type); err != nil {
 			continue
 		}
 
-		result.methods = append(result.methods, contractMethod{
+		var method contractMethod = contractMethod{
 			name: field.Names[0].Name, request: request.String(), response: response.String(),
-		})
+		}
+
+		if existingIndex, exists := methodIndexes[method.name]; exists {
+			var existing contractMethod = result.methods[existingIndex]
+			if existing.request != method.request || existing.response != method.response {
+				fail(fmt.Errorf("contract %s embeds conflicting method %s", name, method.name))
+			}
+
+			continue
+		}
+
+		methodIndexes[method.name] = len(result.methods)
+		result.methods = append(result.methods, method)
 	}
 
 	for _, streamInfo := range result.streams {
-		var found bool
-		for methodIndex := range result.methods {
-			if result.methods[methodIndex].name == streamInfo.method {
-				found = true
-				if streamInfo.nestedDefinition == "" && (streamInfo.requestBody == "" || streamInfo.responseBody == "") {
-					fail(fmt.Errorf("streaming method %s must declare streaming.request and streaming.response body types", streamInfo.method))
-				}
+		var (
+			methodIndex int
+			methodFound bool
+		)
 
-				result.methods[methodIndex].streaming = true
-				result.methods[methodIndex].requestBody = streamInfo.requestBody
-				result.methods[methodIndex].responseBody = streamInfo.responseBody
-				result.methods[methodIndex].nestedDefinition = streamInfo.nestedDefinition
+		for index := range result.methods {
+			if result.methods[index].name == streamInfo.method {
+				methodIndex = index
+				methodFound = true
 				break
 			}
 		}
 
-		if !found {
+		if !methodFound {
 			fail(fmt.Errorf("stream options reference unknown contract method %s", streamInfo.method))
 		}
+
+		if streamInfo.nestedDefinition == "" && (streamInfo.requestBody == "" || streamInfo.responseBody == "") {
+			fail(fmt.Errorf("streaming method %s must declare streaming.request and streaming.response body types", streamInfo.method))
+		}
+
+		result.methods[methodIndex].streaming = true
+		result.methods[methodIndex].requestBody = streamInfo.requestBody
+		result.methods[methodIndex].responseBody = streamInfo.responseBody
+		result.methods[methodIndex].nestedDefinition = streamInfo.nestedDefinition
 	}
 
 	return
+}
+
+// parseContractOptions reads marker options and streaming metadata.
+func parseContractOptions(result *contract, options *ast.StructType) {
+	for _, optionField := range options.Fields.List {
+		var typeName strings.Builder
+		if err := format.Node(&typeName, token.NewFileSet(), optionField.Type); err != nil {
+			continue
+		}
+
+		var tag string
+		if optionField.Tag != nil {
+			tag = optionField.Tag.Value
+		}
+
+		for _, fieldName := range optionField.Names {
+			result.options = append(result.options, contractOption{name: fieldName.Name, typeName: typeName.String(), tag: tag})
+		}
+
+		var (
+			methodName  string
+			isStreaming bool
+		)
+
+		for _, option := range parseArcticTag(optionField.Tag) {
+			switch option.key {
+			case "name":
+				if !token.IsIdentifier(option.value) {
+					fail(fmt.Errorf("invalid generated contract name %q", option.value))
+				}
+
+				result.generatedName = option.value
+			case "method":
+				methodName = option.value
+			case "streaming":
+				isStreaming = true
+			}
+		}
+
+		if !isStreaming {
+			continue
+		}
+
+		if methodName == "" && len(optionField.Names) > 0 {
+			methodName = optionField.Names[0].Name
+		}
+
+		if methodName == "" {
+			fail(fmt.Errorf("streaming option must specify a method"))
+		}
+
+		var streamInfo contractStream = contractStream{method: methodName}
+		switch streamOptions := optionField.Type.(type) {
+		case *ast.Ident:
+			streamInfo.nestedDefinition = streamOptions.Name
+		case *ast.StructType:
+			for _, streamField := range streamOptions.Fields.List {
+				var streamType strings.Builder
+				if err := format.Node(&streamType, token.NewFileSet(), streamField.Type); err != nil {
+					continue
+				}
+
+				for _, streamOption := range parseArcticTag(streamField.Tag) {
+					switch streamOption.key {
+					case "streaming.request":
+						streamInfo.requestBody = streamType.String()
+					case "streaming.response":
+						streamInfo.responseBody = streamType.String()
+					}
+				}
+			}
+		}
+
+		result.streams = append(result.streams, streamInfo)
+	}
+}
+
+type arcticTagOption struct {
+	key   string
+	value string
+}
+
+// parseArcticTag returns directive keys in source order.
+func parseArcticTag(tag *ast.BasicLit) (options []arcticTagOption) {
+	if tag == nil {
+		return
+	}
+
+	var (
+		unquoted string
+		err      error
+	)
+
+	if unquoted, err = strconv.Unquote(tag.Value); err != nil {
+		fail(fmt.Errorf("invalid arctic struct tag: %w", err))
+	}
+
+	var (
+		value string
+		found bool
+	)
+
+	if value, found = reflect.StructTag(unquoted).Lookup("arctic"); !found {
+		return
+	}
+
+	for _, entry := range strings.Split(value, ",") {
+		if entry == "" {
+			continue
+		}
+
+		var (
+			parts  []string        = strings.SplitN(entry, "=", 2)
+			option arcticTagOption = arcticTagOption{key: parts[0]}
+		)
+
+		if len(parts) == 2 {
+			option.value = parts[1]
+		}
+
+		options = append(options, option)
+	}
+
+	return
+}
+
+// collectEmbeddedMethods recursively visits same-package embedded interfaces.
+func collectEmbeddedMethods(name string, interfaceType *ast.InterfaceType, interfaces map[string]*ast.InterfaceType, active map[string]bool, visited map[string]bool, fields *[]*ast.Field) {
+	if active[name] {
+		fail(fmt.Errorf("contract interface embedding cycle at %s", name))
+	}
+
+	if visited[name] {
+		return
+	}
+
+	active[name] = true
+	for _, field := range interfaceType.Methods.List {
+		if len(field.Names) != 0 {
+			*fields = append(*fields, field)
+			continue
+		}
+
+		var embeddedName string
+		switch embedded := field.Type.(type) {
+		case *ast.Ident:
+			embeddedName = embedded.Name
+		case *ast.IndexExpr:
+			if identifier, ok := embedded.X.(*ast.Ident); ok {
+				embeddedName = identifier.Name
+			}
+		}
+
+		if embeddedName == "" {
+			continue
+		}
+
+		if embeddedInterface, exists := interfaces[embeddedName]; exists {
+			collectEmbeddedMethods(embeddedName, embeddedInterface, interfaces, active, visited, fields)
+		}
+	}
+
+	delete(active, name)
+	visited[name] = true
 }
 
 func fail(err error) {

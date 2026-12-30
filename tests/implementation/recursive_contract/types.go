@@ -45,7 +45,7 @@ type (
 
 	RootContractDefinition interface {
 		__ArcticContract__() struct {
-			OpenRoot StreamingContractDefinition `arctic:"streaming"`
+			RootStream StreamingContractDefinition `arctic:"method=OpenRoot,streaming"`
 		}
 
 		OpenRoot(Request) Response
