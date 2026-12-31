@@ -19,6 +19,26 @@ func NewClient(config ClientConfig) (client *Client, err error) {
 		return
 	}
 
+	if config.Protocol == ProtocolUDP && config.TLSConfig != nil {
+		err = ErrTLSUnsupportedForUDP
+		return
+	}
+
+	if config.Protocol == ProtocolUDP && config.TLS {
+		err = ErrTLSUnsupportedForUDP
+		return
+	}
+
+	if config.Protocol == ProtocolWebSocket && config.TLS {
+		err = ErrTLSFlagTCPOnly
+		return
+	}
+
+	if config.Protocol == ProtocolTCP && config.TLSConfig != nil && !config.TLS {
+		err = ErrTLSConfigRequiresTLS
+		return
+	}
+
 	client = newClient(config, nil)
 	return
 }
@@ -28,6 +48,16 @@ func NewServer(config ServerConfig) (server *Server, err error) {
 	config = normalizeServerConfig(config)
 
 	if err = validateServerProtocol(config.Protocol); err != nil {
+		return
+	}
+
+	if (config.CertFile == "") != (config.KeyFile == "") {
+		err = ErrTLSCertificatePairRequired
+		return
+	}
+
+	if config.Protocol == ProtocolUDP && config.CertFile != "" {
+		err = ErrTLSUnsupportedForUDP
 		return
 	}
 
@@ -128,6 +158,10 @@ func normalizeClientConfig(config ClientConfig) (normalized ClientConfig) {
 
 	if normalized.BufferSize <= 0 {
 		normalized.BufferSize = defaultBufferSize
+	}
+
+	if normalized.TLSConfig != nil {
+		normalized.TLSConfig = normalized.TLSConfig.Clone()
 	}
 
 	return

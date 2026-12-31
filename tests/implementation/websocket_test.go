@@ -1,6 +1,8 @@
 package implementation_test
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/z46-dev/arctic"
+	"github.com/z46-dev/arctic/tests/util"
 )
 
 type (
@@ -91,6 +94,95 @@ func TestWebSocketSidecarUsesServerClientAPI(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("server Listen did not return after Close")
+	}
+}
+
+func TestTLSWebSocketSidecarRoundTrip(t *testing.T) {
+	var (
+		certFile, keyFile string
+		rootCAs           *x509.CertPool
+		server            *arctic.Server
+		sidecar           *arctic.WebSocketServer
+		client            *arctic.Client
+		listenErrors      chan error  = make(chan error, 1)
+		replies           chan string = make(chan string, 1)
+		address           string
+		err               error
+	)
+
+	certFile, keyFile, rootCAs = util.TLSCertificateFiles(t)
+	if server, err = arctic.NewServer(arctic.ServerConfig{BindAddress: "127.0.0.1:0"}); err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	if sidecar, err = arctic.NewWebSocketServer(arctic.WebSocketServerConfig{
+		BindAddress: "127.0.0.1:0",
+		CertFile:    certFile,
+		KeyFile:     keyFile,
+	}); err != nil {
+		t.Fatalf("new TLS WebSocket sidecar: %v", err)
+	}
+
+	if err = server.AddWebSocketSidecar(sidecar); err != nil {
+		t.Fatalf("add TLS WebSocket sidecar: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = server.Close()
+	})
+
+	server.OnClient(func(serverClient *arctic.ServerClient) {
+		serverClient.OnMessage(func(message []byte) {
+			if sendErr := serverClient.Send(message); sendErr != nil {
+				t.Errorf("send TLS WebSocket response: %v", sendErr)
+			}
+		})
+	})
+
+	go func() {
+		listenErrors <- server.Listen()
+	}()
+
+	address = waitForWebSocketAddress(t, sidecar)
+
+	if client, err = arctic.NewClient(arctic.ClientConfig{
+		ServerAddress: "wss://" + address + "/arctic",
+		Protocol:      arctic.ProtocolWebSocket,
+		TLS:           true,
+		TLSConfig:     &tls.Config{RootCAs: rootCAs, ServerName: "localhost"},
+		Timeout:       time.Second,
+	}); err != nil {
+		t.Fatalf("new TLS WebSocket client: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	client.OnMessage(func(message []byte) {
+		replies <- string(message)
+	})
+
+	if err = client.Connect(); err != nil {
+		t.Fatalf("connect TLS WebSocket client: %v", err)
+	}
+
+	if err = client.Send([]byte("secure websocket")); err != nil {
+		t.Fatalf("send TLS WebSocket request: %v", err)
+	}
+
+	assertString(t, replies, "secure websocket")
+	if err = server.Close(); err != nil {
+		t.Fatalf("close TLS WebSocket server: %v", err)
+	}
+
+	select {
+	case err = <-listenErrors:
+		if err != nil {
+			t.Fatalf("TLS WebSocket server listen: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("TLS WebSocket server did not stop")
 	}
 }
 

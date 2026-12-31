@@ -2,6 +2,7 @@ package arctic
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -380,6 +381,18 @@ func dialTCP(config ClientConfig) (conn net.Conn, err error) {
 		dialer.Timeout = config.Timeout
 	}
 
+	if config.TLS {
+		var tlsConfig *tls.Config = config.TLSConfig
+		if tlsConfig == nil {
+			tlsConfig = &tls.Config{}
+		} else {
+			tlsConfig = tlsConfig.Clone()
+		}
+
+		conn, err = tls.DialWithDialer(&dialer, string(config.Protocol), config.ServerAddress, tlsConfig)
+		return
+	}
+
 	conn, err = dialer.Dial(string(config.Protocol), config.ServerAddress)
 	return
 }
@@ -500,8 +513,10 @@ func (client *Client) handleError(err error) {
 }
 
 func (server *Server) listenTCP(accept func(net.Conn)) (err error) {
-	var listener net.Listener
-	var release func()
+	var (
+		listener net.Listener
+		release  func()
+	)
 
 	if err = validateServerProtocol(server.config.Protocol); err != nil {
 		return
@@ -514,6 +529,16 @@ func (server *Server) listenTCP(accept func(net.Conn)) (err error) {
 	if listener, err = net.Listen(string(server.config.Protocol), server.config.BindAddress); err != nil {
 		err = endpointListenError(string(server.config.Protocol), server.config.BindAddress, err)
 		return
+	}
+
+	if server.config.CertFile != "" {
+		var tlsConfig *tls.Config
+		if tlsConfig, err = serverTLSConfig(server.config.CertFile, server.config.KeyFile); err != nil {
+			var _ error = listener.Close()
+			return
+		}
+
+		listener = tls.NewListener(listener, tlsConfig)
 	}
 
 	if err = server.setListener(listener); err != nil {

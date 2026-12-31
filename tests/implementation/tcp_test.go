@@ -1,6 +1,8 @@
 package implementation
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/gob"
 	"encoding/json"
 	"errors"
@@ -137,6 +139,111 @@ func TestTCPClientServerRoundTrip(t *testing.T) {
 
 	util.CloseServer(t, server, listenDone)
 	util.AssertNoAsyncError(t, asyncErrors)
+}
+
+func TestTLSClientServerRoundTrip(t *testing.T) {
+	var (
+		certFile, keyFile string
+		rootCAs           *x509.CertPool
+		server            *arctic.Server
+		client            *arctic.Client
+		listenDone        chan error
+		received          chan []byte = make(chan []byte, 1)
+		address           string
+		err               error
+	)
+
+	certFile, keyFile, rootCAs = util.TLSCertificateFiles(t)
+	if server, err = arctic.NewServer(arctic.ServerConfig{
+		BindAddress: "127.0.0.1:0",
+		CertFile:    certFile,
+		KeyFile:     keyFile,
+		Timeout:     time.Second,
+	}); err != nil {
+		t.Fatalf("new TLS server: %v", err)
+	}
+
+	server.OnClient(func(serverClient *arctic.ServerClient) {
+		serverClient.OnMessage(func(message []byte) {
+			if sendErr := serverClient.Send(message); sendErr != nil {
+				t.Errorf("send TLS response: %v", sendErr)
+			}
+		})
+	})
+
+	listenDone = util.StartServer(t, server)
+	address = util.WaitForAddress(t, server)
+
+	t.Cleanup(func() {
+		util.CloseServer(t, server, listenDone)
+	})
+
+	if client, err = arctic.NewClient(arctic.ClientConfig{
+		ServerAddress: address,
+		TLS:           true,
+		TLSConfig:     &tls.Config{RootCAs: rootCAs, ServerName: "localhost"},
+		Timeout:       time.Second,
+	}); err != nil {
+		t.Fatalf("new TLS client: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	client.OnMessage(func(message []byte) {
+		received <- message
+	})
+
+	if err = client.Connect(); err != nil {
+		t.Fatalf("connect TLS client: %v", err)
+	}
+
+	if err = client.Send([]byte("secure")); err != nil {
+		t.Fatalf("send TLS request: %v", err)
+	}
+
+	select {
+	case message := <-received:
+		if string(message) != "secure" {
+			t.Fatalf("unexpected TLS response %q", message)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for TLS response")
+	}
+}
+
+func TestTLSConfigurationRejectsUDP(t *testing.T) {
+	var err error
+	if _, err = arctic.NewClient(arctic.ClientConfig{
+		ServerAddress: "127.0.0.1:1",
+		Protocol:      arctic.ProtocolUDP,
+		TLSConfig:     &tls.Config{},
+	}); !errors.Is(err, arctic.ErrTLSUnsupportedForUDP) {
+		t.Fatalf("expected UDP client TLS rejection, got %v", err)
+	}
+	if _, err = arctic.NewClient(arctic.ClientConfig{
+		ServerAddress: "127.0.0.1:1",
+		TLSConfig:     &tls.Config{},
+	}); !errors.Is(err, arctic.ErrTLSConfigRequiresTLS) {
+		t.Fatalf("expected TLS config to require explicit TLS enablement, got %v", err)
+	}
+	if _, err = arctic.NewClient(arctic.ClientConfig{
+		ServerAddress: "wss://localhost/arctic",
+		Protocol:      arctic.ProtocolWebSocket,
+		TLS:           true,
+	}); !errors.Is(err, arctic.ErrTLSFlagTCPOnly) {
+		t.Fatalf("expected WebSocket TLS flag rejection, got %v", err)
+	}
+
+	if _, err = arctic.NewServer(arctic.ServerConfig{
+		BindAddress: "127.0.0.1:0",
+		Protocol:    arctic.ProtocolUDP,
+		CertFile:    "cert.pem",
+		KeyFile:     "key.pem",
+	}); !errors.Is(err, arctic.ErrTLSUnsupportedForUDP) {
+		t.Fatalf("expected UDP server TLS rejection, got %v", err)
+	}
 }
 
 func TestTCPClientMetadataAvailableOnClient(t *testing.T) {

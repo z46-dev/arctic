@@ -4,6 +4,7 @@ package arctic
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -15,15 +16,22 @@ import (
 
 // NewWebSocketServer creates a sidecar that can be attached to an Arctic server.
 func NewWebSocketServer(config WebSocketServerConfig) (server *WebSocketServer, err error) {
+	if (config.CertFile == "") != (config.KeyFile == "") {
+		return nil, ErrTLSCertificatePairRequired
+	}
+
 	if config.BindAddress == "" {
 		return nil, fmt.Errorf("arctic: websocket bind address is required")
 	}
+
 	if config.Path == "" {
 		config.Path = "/arctic"
 	}
+
 	if !strings.HasPrefix(config.Path, "/") {
 		return nil, fmt.Errorf("arctic: websocket path must start with /")
 	}
+
 	config.OriginPatterns = append([]string{}, config.OriginPatterns...)
 	server = &WebSocketServer{config: config}
 	return
@@ -63,16 +71,18 @@ func (server *WebSocketServer) Addr() (addr net.Addr) {
 	if server.listener != nil {
 		addr = server.listener.Addr()
 	}
+
 	server.mutex.RUnlock()
 	return
 }
 
 func (server *WebSocketServer) start(parent *Server, accept func(net.Conn)) (err error) {
 	var (
-		listener net.Listener
-		release  func()
-		mux      *http.ServeMux
-		web      *http.Server
+		listener  net.Listener
+		release   func()
+		mux       *http.ServeMux
+		web       *http.Server
+		tlsConfig *tls.Config
 	)
 
 	if release, err = reserveEndpoint("tcp", server.config.BindAddress); err != nil {
@@ -83,6 +93,16 @@ func (server *WebSocketServer) start(parent *Server, accept func(net.Conn)) (err
 		release()
 		err = endpointListenError("tcp", server.config.BindAddress, err)
 		return
+	}
+
+	if server.config.CertFile != "" {
+		if tlsConfig, err = serverTLSConfig(server.config.CertFile, server.config.KeyFile); err != nil {
+			var _ error = listener.Close()
+			release()
+			return
+		}
+
+		listener = tls.NewListener(listener, tlsConfig)
 	}
 
 	mux = http.NewServeMux()
@@ -104,7 +124,7 @@ func (server *WebSocketServer) start(parent *Server, accept func(net.Conn)) (err
 		accept(websocket.NetConn(context.Background(), webSocket, websocket.MessageBinary))
 	})
 
-	web = &http.Server{Handler: mux, ReadHeaderTimeout: server.config.Timeout}
+	web = &http.Server{Handler: mux, ReadHeaderTimeout: server.config.Timeout, TLSConfig: tlsConfig}
 	server.mutex.Lock()
 	if server.listener != nil {
 		server.mutex.Unlock()
@@ -112,6 +132,7 @@ func (server *WebSocketServer) start(parent *Server, accept func(net.Conn)) (err
 		release()
 		return ErrServerAlreadyListening
 	}
+
 	server.listener = listener
 	server.server = web
 	server.release = release
@@ -126,6 +147,7 @@ func (server *WebSocketServer) start(parent *Server, accept func(net.Conn)) (err
 			_ = parent.Close()
 		}
 	}()
+
 	return
 }
 
@@ -150,6 +172,7 @@ func (server *WebSocketServer) close() (err error) {
 	} else if listener != nil {
 		err = listener.Close()
 	}
+
 	if release != nil {
 		release()
 	}

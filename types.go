@@ -1,6 +1,7 @@
 package arctic
 
 import (
+	"crypto/tls"
 	"encoding/gob"
 	"errors"
 	"net"
@@ -11,17 +12,21 @@ import (
 )
 
 var (
-	ErrProtocolUnsupported       error           = errors.New("arctic: protocol is not supported")
-	ErrClientNotConnected        error           = errors.New("arctic: client is not connected")
-	ErrServerAlreadyListening    error           = errors.New("arctic: server is already listening")
-	ErrEndpointInUse             error           = errors.New("arctic: endpoint is already in use")
-	ErrSidecarAlreadyAttached    error           = errors.New("arctic: websocket sidecar is already attached")
-	ErrMessageTooLarge           error           = errors.New("arctic: message exceeds configured buffer size")
-	ErrMetadataInvalid           error           = errors.New("arctic: metadata is invalid")
-	ErrGobTypeInvalid            error           = errors.New("arctic: gob message type must be a struct")
-	ErrGobTypeNotRegistered      error           = errors.New("arctic: gob message type is not registered")
-	ErrGobTypeRegistrationFailed error           = errors.New("arctic: gob message type registration failed")
-	gobTypes                     gobTypeRegistry = gobTypeRegistry{
+	ErrTLSUnsupportedForUDP       error           = errors.New("arctic: TLS is not supported for UDP")
+	ErrTLSCertificatePairRequired error           = errors.New("arctic: TLS certificate and key files must both be provided")
+	ErrTLSConfigRequiresTLS       error           = errors.New("arctic: TLSConfig requires TLS to be enabled for TCP")
+	ErrTLSFlagTCPOnly             error           = errors.New("arctic: the TLS flag is only supported for TCP; use a wss:// address for WebSockets")
+	ErrProtocolUnsupported        error           = errors.New("arctic: protocol is not supported")
+	ErrClientNotConnected         error           = errors.New("arctic: client is not connected")
+	ErrServerAlreadyListening     error           = errors.New("arctic: server is already listening")
+	ErrEndpointInUse              error           = errors.New("arctic: endpoint is already in use")
+	ErrSidecarAlreadyAttached     error           = errors.New("arctic: websocket sidecar is already attached")
+	ErrMessageTooLarge            error           = errors.New("arctic: message exceeds configured buffer size")
+	ErrMetadataInvalid            error           = errors.New("arctic: metadata is invalid")
+	ErrGobTypeInvalid             error           = errors.New("arctic: gob message type must be a struct")
+	ErrGobTypeNotRegistered       error           = errors.New("arctic: gob message type is not registered")
+	ErrGobTypeRegistrationFailed  error           = errors.New("arctic: gob message type registration failed")
+	gobTypes                      gobTypeRegistry = gobTypeRegistry{
 		registered: map[reflect.Type]struct{}{},
 	}
 )
@@ -36,8 +41,12 @@ type (
 	Protocol string
 
 	ClientConfig struct {
-		ServerAddress  string
-		Protocol       Protocol
+		ServerAddress string
+		Protocol      Protocol
+		// TLS enables TLS for TCP. WebSocket clients select TLS with a wss:// address.
+		TLS bool
+		// TLSConfig customizes TLS verification or client-certificate settings.
+		TLSConfig      *tls.Config
 		BufferSize     int
 		Timeout        time.Duration
 		UnsafeZeroCopy bool
@@ -45,16 +54,22 @@ type (
 	}
 
 	ServerConfig struct {
-		BindAddress    string
-		Protocol       Protocol
+		BindAddress string
+		Protocol    Protocol
+		// CertFile and KeyFile enable TLS when both paths are set. They are unsupported with UDP.
+		CertFile       string
+		KeyFile        string
 		BufferSize     int
 		Timeout        time.Duration
 		UnsafeZeroCopy bool
 	}
 
 	WebSocketServerConfig struct {
-		BindAddress    string
-		Path           string
+		BindAddress string
+		Path        string
+		// CertFile and KeyFile enable TLS when both paths are set.
+		CertFile       string
+		KeyFile        string
 		OriginPatterns []string
 		Timeout        time.Duration
 	}
