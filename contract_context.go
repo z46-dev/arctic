@@ -85,7 +85,7 @@ func (ctx *ContractContext) CloseAfterResponse() {
 }
 
 // OnClient sets the handler invoked for each connected contract server client.
-func (server *ContractServer[ContractType]) OnClient(handler func(*ContractServerClient[ContractType])) {
+func (server *ContractServer[ContractType]) OnClient(handler func(client *ContractServerClient[ContractType])) {
 	server.mutex.Lock()
 	server.onClient = handler
 	server.mutex.Unlock()

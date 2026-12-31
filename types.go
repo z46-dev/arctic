@@ -74,12 +74,12 @@ type (
 		Timeout        time.Duration
 	}
 
-	MessageHandler func([]byte)
-	ClientHandler  func(*ServerClient)
+	MessageHandler func(message []byte)
+	ClientHandler  func(client *ServerClient)
 	CloseHandler   func()
-	ErrorHandler   func(error)
-	Middleware     func(*MessageContext, Next) error
-	Next           func(*MessageContext) error
+	ErrorHandler   func(err error)
+	Middleware     func(ctx *MessageContext, next Next) (err error)
+	Next           func(ctx *MessageContext) (err error)
 
 	MessageContext struct {
 		Client  *Client
