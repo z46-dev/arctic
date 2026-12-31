@@ -148,7 +148,6 @@ func TestTLSWebSocketSidecarRoundTrip(t *testing.T) {
 	if client, err = arctic.NewClient(arctic.ClientConfig{
 		ServerAddress: "wss://" + address + "/arctic",
 		Protocol:      arctic.ProtocolWebSocket,
-		TLS:           true,
 		TLSConfig:     &tls.Config{RootCAs: rootCAs, ServerName: "localhost"},
 		Timeout:       time.Second,
 	}); err != nil {
